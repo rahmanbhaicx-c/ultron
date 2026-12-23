@@ -21,8 +21,10 @@ class VoiceManager(
     private val onPartialSpeech: (String) -> Unit,
     private val onFinalSpeech: (String) -> Unit,
     private val onVoiceError: (message: String, shouldPauseAutoVoice: Boolean) -> Unit,
-    private val onRmsChanged: (Float) -> Unit
+    onRmsChanged: (Float) -> Unit
 ) {
+
+    private val notifyRmsChanged: (Float) -> Unit = onRmsChanged
 
     private val appContext = context.applicationContext
     private val mainHandler = Handler(Looper.getMainLooper())
@@ -161,7 +163,7 @@ class VoiceManager(
             } catch (e: Exception) {
                 isListening = false
                 onListeningChanged(false)
-                onRmsChanged(0f)
+                notifyRmsChanged(0f)
                 onVoiceError(
                     "Could not start voice recognition: ${e.message ?: "error"}",
                     true
@@ -180,7 +182,7 @@ class VoiceManager(
                 } catch (_: Exception) {
                 }
                 onListeningChanged(false)
-                onRmsChanged(0f)
+                notifyRmsChanged(0f)
             }
         }
     }
@@ -204,19 +206,19 @@ class VoiceManager(
             override fun onRmsChanged(rmsdB: Float) {
                 if (!isListening) return
                 val normalized = ((rmsdB + 2f) / 12f).coerceIn(0f, 1f)
-                onRmsChanged(normalized)
+                notifyRmsChanged(normalized)
             }
 
             override fun onBufferReceived(buffer: ByteArray?) = Unit
 
             override fun onEndOfSpeech() {
-                onRmsChanged(0f)
+                notifyRmsChanged(0f)
             }
 
             override fun onError(error: Int) {
                 isListening = false
                 onListeningChanged(false)
-                onRmsChanged(0f)
+                notifyRmsChanged(0f)
                 onPartialSpeech("")
 
                 if (hasDeliveredSessionOutcome) return
@@ -238,7 +240,7 @@ class VoiceManager(
             override fun onResults(results: Bundle?) {
                 isListening = false
                 onListeningChanged(false)
-                onRmsChanged(0f)
+                notifyRmsChanged(0f)
                 onPartialSpeech("")
 
                 if (hasDeliveredSessionOutcome) return
