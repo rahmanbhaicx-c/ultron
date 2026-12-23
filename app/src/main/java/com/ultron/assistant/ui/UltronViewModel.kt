@@ -11,6 +11,7 @@ import androidx.lifecycle.viewModelScope
 import com.ultron.assistant.accessibility.UltronAccessibilityService
 import com.ultron.assistant.actions.PhoneActionExecutor
 import com.ultron.assistant.data.SettingsRepository
+import com.ultron.assistant.model.AiProvider
 import com.ultron.assistant.model.ApiTestResult
 import com.ultron.assistant.model.AssistantState
 import com.ultron.assistant.model.ChatMessage
@@ -37,10 +38,12 @@ data class UltronUiState(
     val voiceRms: Float = 0f,
     val isMuted: Boolean = false,
     val isAutoVoiceEnabled: Boolean = true,
+    val activeProvider: AiProvider = AiProvider.OPENROUTER,
+    val selectedProviderInput: AiProvider = AiProvider.OPENROUTER,
     val hasApiKey: Boolean = false,
     val apiKeyInput: String = "",
-    val primaryModelInput: String = SettingsRepository.DEFAULT_PRIMARY_MODEL,
-    val activeModel: String = SettingsRepository.DEFAULT_PRIMARY_MODEL,
+    val primaryModelInput: String = AiProvider.OPENROUTER.defaultModel,
+    val activeModel: String = AiProvider.OPENROUTER.defaultModel,
     val showSettings: Boolean = false,
     val isTestingApi: Boolean = false,
     val testResult: ApiTestResult? = null,
@@ -69,14 +72,18 @@ class UltronViewModel(application: Application) : AndroidViewModel(application) 
         }
     )
 
+    private val initialProvider = settingsRepository.getActiveProvider()
+
     private val _uiState = MutableStateFlow(
         UltronUiState(
             isMuted = settingsRepository.isMuted(),
             isAutoVoiceEnabled = settingsRepository.isAutoVoiceEnabled(),
-            hasApiKey = settingsRepository.getApiKey().isNotEmpty(),
-            apiKeyInput = settingsRepository.getApiKey(),
-            primaryModelInput = settingsRepository.getPrimaryModel(),
-            activeModel = settingsRepository.getPrimaryModel(),
+            activeProvider = initialProvider,
+            selectedProviderInput = initialProvider,
+            hasApiKey = settingsRepository.getApiKey(initialProvider).isNotEmpty(),
+            apiKeyInput = settingsRepository.getApiKey(initialProvider),
+            primaryModelInput = settingsRepository.getPrimaryModel(initialProvider),
+            activeModel = settingsRepository.getPrimaryModel(initialProvider),
             isAccessibilityEnabled = UltronAccessibilityService.isServiceEnabled(application)
         )
     )
@@ -87,6 +94,8 @@ class UltronViewModel(application: Application) : AndroidViewModel(application) 
 
     private var autoListenJob: Job? = null
     private var isAppInForeground: Boolean = true
+    private val draftApiKeys = mutableMapOf<AiProvider, String>()
+    private val draftPrimaryModels = mutableMapOf<AiProvider, String>()
 
     private val voiceManager: VoiceManager = VoiceManager(
         context = application,
@@ -225,8 +234,9 @@ class UltronViewModel(application: Application) : AndroidViewModel(application) 
             )
         }
 
-        val apiKey = settingsRepository.getApiKey()
-        val primaryModel = settingsRepository.getPrimaryModel()
+        val activeProvider = settingsRepository.getActiveProvider()
+        val apiKey = settingsRepository.getApiKey(activeProvider)
+        val primaryModel = settingsRepository.getPrimaryModel(activeProvider)
 
         viewModelScope.launch {
             val result = geminiClient.sendMessage(
@@ -234,6 +244,7 @@ class UltronViewModel(application: Application) : AndroidViewModel(application) 
                 primaryModel = primaryModel,
                 history = priorHistory,
                 userMessage = userText,
+                provider = activeProvider,
                 onExecuteTool = { toolName, arguments ->
                     phoneActionExecutor.executeTool(toolName, arguments)
                 }
@@ -298,14 +309,17 @@ class UltronViewModel(application: Application) : AndroidViewModel(application) 
         when (stepNumber) {
             1 -> {
                 _uiState.update {
-                    it.copy(statusHint = "Step 1 ready, Boss. Open Settings to link your Gemini Brain.")
+                    it.copy(
+                        statusHint = "Step 1 ready, Boss. Open Settings to link your ${it.activeProvider.displayName} Brain."
+                    )
                 }
             }
             2 -> openSettings()
             3 -> focusTextInput("Type a command below, Boss.")
             4 -> {
                 openSettings()
-                if (settingsRepository.getApiKey().isNotEmpty()) {
+                val provider = settingsRepository.getActiveProvider()
+                if (settingsRepository.getApiKey(provider).isNotEmpty()) {
                     testApiConnection()
                 }
             }
@@ -404,11 +418,16 @@ class UltronViewModel(application: Application) : AndroidViewModel(application) 
         autoListenJob?.cancel()
         voiceManager.stopListening()
         val accessibilityEnabled = UltronAccessibilityService.isServiceEnabled(getApplication())
+        val activeProvider = settingsRepository.getActiveProvider()
+        draftApiKeys.clear()
+        draftPrimaryModels.clear()
         _uiState.update {
             it.copy(
                 showSettings = true,
-                apiKeyInput = settingsRepository.getApiKey(),
-                primaryModelInput = settingsRepository.getPrimaryModel(),
+                activeProvider = activeProvider,
+                selectedProviderInput = activeProvider,
+                apiKeyInput = settingsRepository.getApiKey(activeProvider),
+                primaryModelInput = settingsRepository.getPrimaryModel(activeProvider),
                 testResult = null,
                 isAccessibilityEnabled = accessibilityEnabled
             )
@@ -428,29 +447,61 @@ class UltronViewModel(application: Application) : AndroidViewModel(application) 
         _uiState.update { it.copy(showSettings = false) }
     }
 
+    fun onProviderSelected(provider: AiProvider) {
+        val current = _uiState.value
+        if (current.selectedProviderInput == provider) return
+
+        draftApiKeys[current.selectedProviderInput] = current.apiKeyInput
+        draftPrimaryModels[current.selectedProviderInput] = current.primaryModelInput
+
+        val nextKey = draftApiKeys[provider] ?: settingsRepository.getApiKey(provider)
+        val nextModel = draftPrimaryModels[provider] ?: settingsRepository.getPrimaryModel(provider)
+
+        _uiState.update {
+            it.copy(
+                selectedProviderInput = provider,
+                apiKeyInput = nextKey,
+                primaryModelInput = nextModel,
+                testResult = null
+            )
+        }
+    }
+
     fun onApiKeyInputChange(value: String) {
-        _uiState.update { it.copy(apiKeyInput = value, testResult = null) }
+        _uiState.update {
+            draftApiKeys[it.selectedProviderInput] = value
+            it.copy(apiKeyInput = value, testResult = null)
+        }
     }
 
     fun onPrimaryModelInputChange(value: String) {
-        _uiState.update { it.copy(primaryModelInput = value, testResult = null) }
+        _uiState.update {
+            draftPrimaryModels[it.selectedProviderInput] = value
+            it.copy(primaryModelInput = value, testResult = null)
+        }
     }
 
     fun saveSettings() {
         val state = _uiState.value
+        val provider = state.selectedProviderInput
         settingsRepository.saveSettings(
             apiKey = state.apiKeyInput,
-            primaryModel = state.primaryModelInput
+            primaryModel = state.primaryModelInput,
+            provider = provider
         )
-        val savedKey = settingsRepository.getApiKey()
-        val savedModel = settingsRepository.getPrimaryModel()
+        val savedKey = settingsRepository.getApiKey(provider)
+        val savedModel = settingsRepository.getPrimaryModel(provider)
+        draftApiKeys[provider] = savedKey
+        draftPrimaryModels[provider] = savedModel
         _uiState.update {
             it.copy(
+                activeProvider = provider,
+                selectedProviderInput = provider,
                 apiKeyInput = savedKey,
                 primaryModelInput = savedModel,
                 activeModel = savedModel,
                 hasApiKey = savedKey.isNotEmpty(),
-                statusHint = "Settings saved, Boss."
+                statusHint = "${provider.displayName} settings saved, Boss."
             )
         }
     }
@@ -459,16 +510,18 @@ class UltronViewModel(application: Application) : AndroidViewModel(application) 
         val state = _uiState.value
         if (state.isTestingApi) return
 
+        val provider = state.selectedProviderInput
         val keyToTest = state.apiKeyInput.trim()
         val modelToTest = state.primaryModelInput.trim()
-            .ifEmpty { SettingsRepository.DEFAULT_PRIMARY_MODEL }
+            .ifEmpty { provider.defaultModel }
 
         _uiState.update { it.copy(isTestingApi = true, testResult = null) }
 
         viewModelScope.launch {
             val result = geminiClient.testConnection(
                 apiKey = keyToTest,
-                primaryModel = modelToTest
+                primaryModel = modelToTest,
+                provider = provider
             )
             _uiState.update {
                 it.copy(

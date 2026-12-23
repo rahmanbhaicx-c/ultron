@@ -453,7 +453,7 @@
 </nav>
 
 <button type="button" id="api-key-banner" class="api-banner" onclick="callBridge('openSettings')">
-  Gemini API key set nahi hai, Boss. <strong>Settings kholne ke liye tap karein</strong>.
+  <span id="api-key-banner-text">OpenRouter API key set nahi hai, Boss.</span> <strong>Settings kholne ke liye tap karein</strong>.
 </button>
 
 <header class="hero">
@@ -653,7 +653,12 @@
     }
 
     var banner = document.getElementById("api-key-banner");
+    var bannerText = document.getElementById("api-key-banner-text");
     if (banner) {
+      if (bannerText) {
+        var providerLabel = payload.activeProvider === "GEMINI" ? "Gemini" : "OpenRouter";
+        bannerText.textContent = providerLabel + " API key set nahi hai, Boss.";
+      }
       banner.classList.toggle("visible", !payload.hasApiKey);
     }
 

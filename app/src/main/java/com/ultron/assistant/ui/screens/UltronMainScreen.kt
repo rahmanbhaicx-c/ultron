@@ -79,6 +79,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.ContextCompat
+import com.ultron.assistant.model.AiProvider
 import com.ultron.assistant.model.AssistantState
 import com.ultron.assistant.model.ChatMessage
 import com.ultron.assistant.model.MessageRole
@@ -214,7 +215,8 @@ fun UltronMainScreen(
         uiState.isAutoVoiceEnabled,
         uiState.isMuted,
         uiState.hasApiKey,
-        uiState.activeModel
+        uiState.activeModel,
+        uiState.activeProvider
     ) {
         if (isPageLoaded) {
             webViewRef?.evaluateJavascript(
@@ -357,7 +359,7 @@ fun UltronMainScreen(
                                 overflow = TextOverflow.Ellipsis
                             )
                             Text(
-                                text = "SYS // ${uiState.activeModel.uppercase()}" +
+                                text = "SYS // ${uiState.activeProvider.name} • ${uiState.activeModel.uppercase()}" +
                                     if (uiState.isAutoVoiceEnabled) " • AUTO ON" else " • AUTO OFF",
                                 color = UltronMuted,
                                 style = MaterialTheme.typography.labelSmall,
@@ -473,6 +475,35 @@ fun UltronMainScreen(
                                 TranscriptBubble(message = message)
                             }
                         }
+                    }
+                }
+
+                // Missing API key prompt banner
+                if (!uiState.hasApiKey) {
+                    val missingKeyBannerText = when (uiState.activeProvider) {
+                        AiProvider.OPENROUTER ->
+                            "OpenRouter API key not configured. Tap to open Settings, Boss."
+                        AiProvider.GEMINI ->
+                            "Gemini API key not configured. Tap to open Settings, Boss."
+                    }
+                    Surface(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 12.dp, vertical = 4.dp)
+                            .clickable { onOpenSettings() },
+                        color = UltronDarkRed.copy(alpha = 0.55f),
+                        shape = RoundedCornerShape(10.dp),
+                        border = BorderStroke(1.dp, UltronRed.copy(alpha = 0.65f))
+                    ) {
+                        Text(
+                            text = missingKeyBannerText,
+                            color = UltronHotCore,
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.Medium,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp)
+                        )
                     }
                 }
 

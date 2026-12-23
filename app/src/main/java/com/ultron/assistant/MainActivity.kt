@@ -34,6 +34,7 @@ class MainActivity : ComponentActivity() {
                     BackHandler(onBack = viewModel::closeSettings)
                     SettingsScreen(
                         uiState = uiState,
+                        onProviderSelected = viewModel::onProviderSelected,
                         onApiKeyChange = viewModel::onApiKeyInputChange,
                         onPrimaryModelChange = viewModel::onPrimaryModelInputChange,
                         onAutoVoiceChange = viewModel::setAutoVoiceEnabled,

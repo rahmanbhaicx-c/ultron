@@ -1,6 +1,7 @@
 package com.ultron.assistant.network
 
 import com.ultron.assistant.data.SettingsRepository
+import com.ultron.assistant.model.AiProvider
 import com.ultron.assistant.model.ApiTestResult
 import com.ultron.assistant.model.ChatMessage
 import com.ultron.assistant.model.MessageRole
@@ -44,21 +45,22 @@ class GeminiClient(
         primaryModel: String,
         history: List<ChatMessage>,
         userMessage: String,
+        provider: AiProvider = AiProvider.GEMINI,
         onExecuteTool: (suspend (name: String, arguments: JSONObject) -> String)? = null
     ): Result<GeminiResponse> = withContext(Dispatchers.IO) {
         val cleanKey = apiKey.trim()
         if (cleanKey.isEmpty()) {
             return@withContext Result.failure(
-                IllegalStateException("Gemini API key is missing. Open Settings to configure it, Boss.")
+                IllegalStateException("${provider.displayName} API key is missing. Open Settings to configure it, Boss.")
             )
         }
 
         val baseMessages = buildMessagesArray(history, userMessage)
-        val modelChain = SettingsRepository.buildModelChain(primaryModel)
+        val modelChain = SettingsRepository.buildModelChain(primaryModel, provider)
         val errors = mutableListOf<String>()
 
         for (model in modelChain) {
-            when (val outcome = runModelConversation(cleanKey, model, baseMessages, onExecuteTool)) {
+            when (val outcome = runModelConversation(provider, cleanKey, model, baseMessages, onExecuteTool)) {
                 is ModelConversationOutcome.Success -> {
                     return@withContext Result.success(GeminiResponse(outcome.reply, model))
                 }
@@ -73,21 +75,22 @@ class GeminiClient(
 
         Result.failure(
             IllegalStateException(
-                "All models failed (${errors.joinToString(" | ")})"
+                "All ${provider.displayName} models failed (${errors.joinToString(" | ")})"
             )
         )
     }
 
     suspend fun testConnection(
         apiKey: String,
-        primaryModel: String
+        primaryModel: String,
+        provider: AiProvider = AiProvider.GEMINI
     ): ApiTestResult = withContext(Dispatchers.IO) {
         val cleanKey = apiKey.trim()
         if (cleanKey.isEmpty()) {
             return@withContext ApiTestResult(
                 success = false,
                 modelUsed = null,
-                message = "Enter a Gemini API key before testing."
+                message = "Enter a ${provider.displayName} API key before testing."
             )
         }
 
@@ -102,11 +105,11 @@ class GeminiClient(
             })
         }
 
-        val modelChain = SettingsRepository.buildModelChain(primaryModel)
+        val modelChain = SettingsRepository.buildModelChain(primaryModel, provider)
         val errors = mutableListOf<String>()
 
         for (model in modelChain) {
-            when (val attempt = executeChatCompletion(cleanKey, model, testMessages, maxTokens = 80, tools = null)) {
+            when (val attempt = executeChatCompletion(provider, cleanKey, model, testMessages, maxTokens = 80, tools = null)) {
                 is AttemptOutcome.Success -> {
                     val reply = attempt.text?.trim().orEmpty()
                     if (reply.isEmpty()) {
@@ -121,7 +124,7 @@ class GeminiClient(
                     return@withContext ApiTestResult(
                         success = true,
                         modelUsed = model,
-                        message = "Connected via $model$fallbackNote: \"$reply\""
+                        message = "Connected via ${provider.displayName} ($model)$fallbackNote: \"$reply\""
                     )
                 }
                 is AttemptOutcome.Failure -> {
@@ -140,11 +143,12 @@ class GeminiClient(
         ApiTestResult(
             success = false,
             modelUsed = null,
-            message = "Connection failed across chain:\n${errors.joinToString("\n")}"
+            message = "${provider.displayName} connection failed across chain:\n${errors.joinToString("\n")}"
         )
     }
 
     private suspend fun runModelConversation(
+        provider: AiProvider,
         apiKey: String,
         model: String,
         baseMessages: JSONArray,
@@ -158,6 +162,7 @@ class GeminiClient(
 
         while (round < MAX_TOOL_ROUNDS) {
             val attempt = executeChatCompletion(
+                provider = provider,
                 apiKey = apiKey,
                 model = model,
                 messages = conversationMessages,
@@ -275,6 +280,7 @@ class GeminiClient(
     }
 
     private fun executeChatCompletion(
+        provider: AiProvider,
         apiKey: String,
         model: String,
         messages: JSONArray,
@@ -291,10 +297,14 @@ class GeminiClient(
             }
         }.toString()
 
-        val request = Request.Builder()
-            .url(ENDPOINT_URL)
+        val requestBuilder = Request.Builder()
+            .url(endpointFor(provider))
             .addHeader("Authorization", "Bearer $apiKey")
             .addHeader("Content-Type", "application/json")
+        provider.extraHeaders.forEach { (headerName, headerValue) ->
+            requestBuilder.addHeader(headerName, headerValue)
+        }
+        val request = requestBuilder
             .post(payload.toRequestBody(JSON_MEDIA_TYPE))
             .build()
 
@@ -374,6 +384,8 @@ class GeminiClient(
         const val ENDPOINT_URL =
             "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions"
 
+        internal fun endpointFor(provider: AiProvider): String = provider.endpointUrl
+
         private val JSON_MEDIA_TYPE = "application/json; charset=utf-8".toMediaType()
         private const val MAX_HISTORY_MESSAGES = 20
         private const val MAX_TOOL_ROUNDS = 4
@@ -394,18 +406,17 @@ class GeminiClient(
             return statusCode == 400 ||
                 statusCode == 403 ||
                 statusCode == 404 ||
+                statusCode == 422 ||
                 statusCode == 429 ||
                 statusCode in 500..599
         }
 
         internal fun isToolsUnsupportedError(statusCode: Int, rawBody: String): Boolean {
-            if (statusCode != 400) return false
+            if (statusCode != 400 && statusCode != 404 && statusCode != 422) return false
             val lower = rawBody.lowercase(Locale.ROOT)
             return lower.contains("tool") ||
-                lower.contains("function_declaration") ||
-                lower.contains("function calling") ||
-                lower.contains("functioncall") ||
-                lower.contains("functions")
+                lower.contains("function") ||
+                lower.contains("support")
         }
 
         internal fun extractAssistantReply(rawBody: String): String? {
@@ -497,7 +508,16 @@ class GeminiClient(
                 val root = JSONObject(rawBody)
                 val errorObj = root.optJSONObject("error")
                 when {
-                    errorObj != null -> errorObj.optString("message").ifBlank { rawBody.take(180) }
+                    errorObj != null -> {
+                        val msg = errorObj.optString("message")
+                        val rawMeta = errorObj.optJSONObject("metadata")?.optString("raw").orEmpty()
+                        when {
+                            msg.isNotBlank() && rawMeta.isNotBlank() && !msg.contains(rawMeta) ->
+                                "$msg ($rawMeta)".take(220)
+                            msg.isNotBlank() -> msg
+                            else -> rawBody.take(180)
+                        }
+                    }
                     root.has("message") -> root.optString("message").ifBlank { rawBody.take(180) }
                     else -> rawBody.take(180)
                 }

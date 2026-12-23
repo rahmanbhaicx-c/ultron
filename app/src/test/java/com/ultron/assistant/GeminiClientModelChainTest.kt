@@ -4,6 +4,7 @@ import android.speech.SpeechRecognizer
 import com.ultron.assistant.accessibility.UltronAccessibilityService
 import com.ultron.assistant.actions.PhoneActionExecutor
 import com.ultron.assistant.data.SettingsRepository
+import com.ultron.assistant.model.AiProvider
 import com.ultron.assistant.network.GeminiClient
 import com.ultron.assistant.voice.VoiceManager
 import org.junit.Assert.assertEquals
@@ -34,9 +35,76 @@ class GeminiClientModelChainTest {
     }
 
     @Test
-    fun `fallback status codes retry on 400 404 429 and 5xx`() {
+    fun `openrouter default model chain includes free router and gemma fallbacks`() {
+        val chain = SettingsRepository.buildModelChain("openrouter/free", AiProvider.OPENROUTER)
+        assertEquals(
+            listOf(
+                "openrouter/free",
+                "google/gemma-4-31b-it:free",
+                "google/gemma-4-26b-a4b-it:free"
+            ),
+            chain
+        )
+    }
+
+    @Test
+    fun `openrouter secondary or custom primary deduplicates and falls back through openrouter free chain`() {
+        val secondaryChain = SettingsRepository.buildModelChain(
+            "google/gemma-4-31b-it:free",
+            AiProvider.OPENROUTER
+        )
+        assertEquals(
+            listOf(
+                "google/gemma-4-31b-it:free",
+                "openrouter/free",
+                "google/gemma-4-26b-a4b-it:free"
+            ),
+            secondaryChain
+        )
+
+        val customChain = SettingsRepository.buildModelChain(
+            "meta-llama/llama-3.3-70b-instruct:free",
+            AiProvider.OPENROUTER
+        )
+        assertEquals(
+            listOf(
+                "meta-llama/llama-3.3-70b-instruct:free",
+                "openrouter/free",
+                "google/gemma-4-31b-it:free",
+                "google/gemma-4-26b-a4b-it:free"
+            ),
+            customChain
+        )
+    }
+
+    @Test
+    fun `provider endpoints and openrouter headers match configuration`() {
+        assertEquals(
+            "https://openrouter.ai/api/v1/chat/completions",
+            GeminiClient.endpointFor(AiProvider.OPENROUTER)
+        )
+        assertEquals(
+            "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions",
+            GeminiClient.endpointFor(AiProvider.GEMINI)
+        )
+        assertEquals(
+            mapOf(
+                "HTTP-Referer" to "https://github.com/rahmanbhaicx-c/ultron",
+                "X-Title" to "ULTRON Assistant"
+            ),
+            AiProvider.OPENROUTER.extraHeaders
+        )
+        assertTrue(AiProvider.GEMINI.extraHeaders.isEmpty())
+        assertEquals(AiProvider.OPENROUTER, AiProvider.fromName("openrouter"))
+        assertEquals(AiProvider.GEMINI, AiProvider.fromName("GEMINI"))
+        assertNull(AiProvider.fromName("unknown"))
+    }
+
+    @Test
+    fun `fallback status codes retry on 400 404 422 429 and 5xx`() {
         assertTrue(GeminiClient.shouldRetryFallback(400))
         assertTrue(GeminiClient.shouldRetryFallback(404))
+        assertTrue(GeminiClient.shouldRetryFallback(422))
         assertTrue(GeminiClient.shouldRetryFallback(429))
         assertTrue(GeminiClient.shouldRetryFallback(500))
         assertTrue(GeminiClient.shouldRetryFallback(503))
@@ -108,7 +176,7 @@ class GeminiClientModelChainTest {
     }
 
     @Test
-    fun `isToolsUnsupportedError detects HTTP 400 tool or function errors only`() {
+    fun `isToolsUnsupportedError detects HTTP 400 404 and 422 tool function or support errors`() {
         assertTrue(
             GeminiClient.isToolsUnsupportedError(
                 400,
@@ -121,6 +189,18 @@ class GeminiClientModelChainTest {
                 """{"error":{"message":"Unknown name \"tools\" at 'request'"}}"""
             )
         )
+        assertTrue(
+            GeminiClient.isToolsUnsupportedError(
+                404,
+                """{"error":{"message":"No endpoints found that support tool use","code":404}}"""
+            )
+        )
+        assertTrue(
+            GeminiClient.isToolsUnsupportedError(
+                422,
+                """{"error":{"message":"Provider does not support function parameters"}}"""
+            )
+        )
         assertFalse(
             GeminiClient.isToolsUnsupportedError(
                 400,
@@ -129,10 +209,31 @@ class GeminiClientModelChainTest {
         )
         assertFalse(
             GeminiClient.isToolsUnsupportedError(
+                404,
+                """{"error":{"message":"Model not found"}}"""
+            )
+        )
+        assertFalse(
+            GeminiClient.isToolsUnsupportedError(
                 429,
                 """{"error":{"message":"tool quota exceeded"}}"""
             )
         )
+    }
+
+    @Test
+    fun `extractErrorMessage includes openrouter metadata raw when available`() {
+        val body = """
+            {
+              "error": {
+                "message": "Provider returned error",
+                "metadata": {
+                  "raw": "rate limit exceeded"
+                }
+              }
+            }
+        """.trimIndent()
+        assertEquals("Provider returned error (rate limit exceeded)", GeminiClient.extractErrorMessage(body))
     }
 
     @Test

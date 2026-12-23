@@ -75,6 +75,7 @@ internal fun buildUltronWebStateScript(
         put("isMuted", uiState.isMuted)
         put("hasApiKey", uiState.hasApiKey)
         put("activeModel", uiState.activeModel)
+        put("activeProvider", uiState.activeProvider.name)
         put("accessibilityEnabled", uiState.isAccessibilityEnabled)
     }
     val quotedJson = JSONObject.quote(payload.toString())

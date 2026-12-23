@@ -2,6 +2,7 @@ package com.ultron.assistant.ui.screens
 
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
@@ -49,9 +50,12 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.ultron.assistant.data.SettingsRepository
+import com.ultron.assistant.model.AiProvider
 import com.ultron.assistant.ui.UltronUiState
 import com.ultron.assistant.ui.theme.UltronBlack
 import com.ultron.assistant.ui.theme.UltronBorder
@@ -68,6 +72,7 @@ import com.ultron.assistant.ui.theme.UltronWhite
 @Composable
 fun SettingsScreen(
     uiState: UltronUiState,
+    onProviderSelected: (AiProvider) -> Unit,
     onApiKeyChange: (String) -> Unit,
     onPrimaryModelChange: (String) -> Unit,
     onAutoVoiceChange: (Boolean) -> Unit,
@@ -76,7 +81,8 @@ fun SettingsScreen(
     onTestApi: () -> Unit,
     onBack: () -> Unit
 ) {
-    var showApiKey by remember { mutableStateOf(false) }
+    val selectedProvider = uiState.selectedProviderInput
+    var showApiKey by remember(selectedProvider) { mutableStateOf(false) }
 
     Column(
         modifier = Modifier
@@ -118,10 +124,57 @@ fun SettingsScreen(
                 .padding(horizontal = 18.dp, vertical = 8.dp),
             verticalArrangement = Arrangement.spacedBy(16.dp)
         ) {
+            // Provider Switcher
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(
+                    text = "AI PROVIDER",
+                    color = UltronRed,
+                    style = MaterialTheme.typography.labelMedium,
+                    fontWeight = FontWeight.Bold,
+                    letterSpacing = 1.2.sp
+                )
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    AiProvider.entries.forEach { provider ->
+                        val selected = selectedProvider == provider
+                        Surface(
+                            modifier = Modifier
+                                .weight(1f)
+                                .clickable { onProviderSelected(provider) },
+                            color = if (selected) UltronDarkRed else UltronSurfaceElevated,
+                            shape = RoundedCornerShape(14.dp),
+                            border = BorderStroke(
+                                width = if (selected) 1.5.dp else 1.dp,
+                                color = if (selected) UltronRed else UltronBorder
+                            )
+                        ) {
+                            Text(
+                                text = provider.shortLabel,
+                                color = if (selected) UltronWhite else UltronSilver,
+                                style = MaterialTheme.typography.labelLarge,
+                                fontWeight = FontWeight.Bold,
+                                textAlign = TextAlign.Center,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 10.dp, vertical = 12.dp)
+                            )
+                        }
+                    }
+                }
+            }
+
             // API Key Input
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text(
-                    text = "GEMINI API KEY",
+                    text = when (selectedProvider) {
+                        AiProvider.OPENROUTER -> "OPENROUTER API KEY"
+                        AiProvider.GEMINI -> "GEMINI API KEY"
+                    },
                     color = UltronRed,
                     style = MaterialTheme.typography.labelMedium,
                     fontWeight = FontWeight.Bold,
@@ -135,7 +188,10 @@ fun SettingsScreen(
                     singleLine = true,
                     placeholder = {
                         Text(
-                            text = "Paste your Google Gemini API key",
+                            text = when (selectedProvider) {
+                                AiProvider.OPENROUTER -> "Paste your OpenRouter API key (sk-or-...)"
+                                AiProvider.GEMINI -> "Paste your Google Gemini API key"
+                            },
                             color = UltronMuted
                         )
                     },
@@ -170,7 +226,12 @@ fun SettingsScreen(
                 )
 
                 Text(
-                    text = "Stored locally via Android SharedPreferences. Never hardcoded.",
+                    text = when (selectedProvider) {
+                        AiProvider.OPENROUTER ->
+                            "Free models via OpenRouter. Stored locally via SharedPreferences. Never hardcoded."
+                        AiProvider.GEMINI ->
+                            "Stored locally via Android SharedPreferences. Never hardcoded."
+                    },
                     color = UltronMuted,
                     style = MaterialTheme.typography.bodySmall
                 )
@@ -193,7 +254,7 @@ fun SettingsScreen(
                     singleLine = true,
                     placeholder = {
                         Text(
-                            text = SettingsRepository.DEFAULT_PRIMARY_MODEL,
+                            text = selectedProvider.defaultModel,
                             color = UltronMuted
                         )
                     },
@@ -213,7 +274,7 @@ fun SettingsScreen(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    SettingsRepository.AVAILABLE_MODELS.forEach { model ->
+                    selectedProvider.availableModels.forEach { model ->
                         val selected = uiState.primaryModelInput.trim() == model
                         FilterChip(
                             selected = selected,
@@ -240,7 +301,10 @@ fun SettingsScreen(
                     }
                 }
 
-                val activeChain = SettingsRepository.buildModelChain(uiState.primaryModelInput)
+                val activeChain = SettingsRepository.buildModelChain(
+                    primaryModel = uiState.primaryModelInput,
+                    provider = selectedProvider
+                )
                 Surface(
                     color = UltronSurfaceElevated,
                     shape = RoundedCornerShape(12.dp),
