@@ -36,6 +36,8 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
+import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -68,6 +70,8 @@ fun SettingsScreen(
     uiState: UltronUiState,
     onApiKeyChange: (String) -> Unit,
     onPrimaryModelChange: (String) -> Unit,
+    onAutoVoiceChange: (Boolean) -> Unit,
+    onOpenAccessibilitySettings: () -> Unit,
     onSave: () -> Unit,
     onTestApi: () -> Unit,
     onBack: () -> Unit
@@ -256,6 +260,147 @@ fun SettingsScreen(
                             text = activeChain.joinToString("  →  "),
                             color = UltronHotCore,
                             style = MaterialTheme.typography.bodySmall
+                        )
+                    }
+                }
+            }
+
+            // Auto Voice Assistant Toggle
+            Surface(
+                color = UltronSurfaceElevated,
+                shape = RoundedCornerShape(14.dp),
+                border = BorderStroke(
+                    1.dp,
+                    if (uiState.isAutoVoiceEnabled) UltronRed.copy(alpha = 0.65f) else UltronBorder
+                ),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 14.dp, vertical = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .weight(1f)
+                            .padding(end = 12.dp),
+                        verticalArrangement = Arrangement.spacedBy(2.dp)
+                    ) {
+                        Text(
+                            text = "AUTO VOICE ASSISTANT",
+                            color = UltronRed,
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.Bold,
+                            letterSpacing = 1.2.sp
+                        )
+                        Text(
+                            text = "Automatically listen for your next command after ULTRON finishes speaking.",
+                            color = UltronSilver,
+                            style = MaterialTheme.typography.bodySmall
+                        )
+                    }
+                    Switch(
+                        checked = uiState.isAutoVoiceEnabled,
+                        onCheckedChange = onAutoVoiceChange,
+                        colors = SwitchDefaults.colors(
+                            checkedThumbColor = UltronWhite,
+                            checkedTrackColor = UltronRed,
+                            uncheckedThumbColor = UltronSilver,
+                            uncheckedTrackColor = UltronBlack,
+                            uncheckedBorderColor = UltronBorder
+                        )
+                    )
+                }
+            }
+
+            // Full Phone Control (Accessibility) Card
+            Surface(
+                color = UltronSurfaceElevated,
+                shape = RoundedCornerShape(14.dp),
+                border = BorderStroke(
+                    1.dp,
+                    if (uiState.isAccessibilityEnabled) {
+                        UltronSuccess.copy(alpha = 0.7f)
+                    } else {
+                        UltronBorder
+                    }
+                ),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(14.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Text(
+                            text = "FULL PHONE CONTROL (ACCESSIBILITY)",
+                            color = UltronRed,
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.Bold,
+                            letterSpacing = 1.sp,
+                            modifier = Modifier
+                                .weight(1f)
+                                .padding(end = 8.dp)
+                        )
+                        Surface(
+                            color = if (uiState.isAccessibilityEnabled) {
+                                UltronSuccess.copy(alpha = 0.16f)
+                            } else {
+                                UltronDarkRed.copy(alpha = 0.55f)
+                            },
+                            shape = RoundedCornerShape(999.dp),
+                            border = BorderStroke(
+                                1.dp,
+                                if (uiState.isAccessibilityEnabled) UltronSuccess else UltronRed
+                            )
+                        ) {
+                            Text(
+                                text = if (uiState.isAccessibilityEnabled) "ACTIVE" else "NOT ENABLED",
+                                color = if (uiState.isAccessibilityEnabled) UltronSuccess else UltronHotCore,
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.Bold,
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                            )
+                        }
+                    }
+
+                    Text(
+                        text = if (uiState.isAccessibilityEnabled) {
+                            "ULTRON Accessibility Service is Active. Voice and text commands can trigger Home, Back, Recents, Notifications, Quick Settings, Lock Screen, and Screenshot."
+                        } else {
+                            "Optional: Enable \"ULTRON System Control\" in Android Accessibility Settings to unlock system actions (Home, Back, Recents, Notifications, Quick Settings, Lock Screen, Screenshot)."
+                        },
+                        color = UltronSilver,
+                        style = MaterialTheme.typography.bodySmall
+                    )
+
+                    OutlinedButton(
+                        onClick = onOpenAccessibilitySettings,
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(12.dp),
+                        border = BorderStroke(
+                            1.dp,
+                            if (uiState.isAccessibilityEnabled) UltronSuccess else UltronRed
+                        ),
+                        colors = ButtonDefaults.outlinedButtonColors(
+                            contentColor = UltronWhite
+                        )
+                    ) {
+                        Text(
+                            text = if (uiState.isAccessibilityEnabled) {
+                                "Open Accessibility Settings"
+                            } else {
+                                "Enable Accessibility"
+                            },
+                            fontWeight = FontWeight.Bold
                         )
                     }
                 }

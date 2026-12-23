@@ -1,8 +1,15 @@
 package com.ultron.assistant.ui
 
+import android.Manifest
 import android.app.Application
+import android.content.pm.PackageManager
+import android.os.Handler
+import android.os.Looper
+import androidx.core.content.ContextCompat
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import com.ultron.assistant.accessibility.UltronAccessibilityService
+import com.ultron.assistant.actions.PhoneActionExecutor
 import com.ultron.assistant.data.SettingsRepository
 import com.ultron.assistant.model.ApiTestResult
 import com.ultron.assistant.model.AssistantState
@@ -10,8 +17,13 @@ import com.ultron.assistant.model.ChatMessage
 import com.ultron.assistant.model.MessageRole
 import com.ultron.assistant.network.GeminiClient
 import com.ultron.assistant.voice.VoiceManager
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
@@ -24,6 +36,7 @@ data class UltronUiState(
     val partialSpeechText: String = "",
     val voiceRms: Float = 0f,
     val isMuted: Boolean = false,
+    val isAutoVoiceEnabled: Boolean = true,
     val hasApiKey: Boolean = false,
     val apiKeyInput: String = "",
     val primaryModelInput: String = SettingsRepository.DEFAULT_PRIMARY_MODEL,
@@ -31,24 +44,49 @@ data class UltronUiState(
     val showSettings: Boolean = false,
     val isTestingApi: Boolean = false,
     val testResult: ApiTestResult? = null,
-    val statusHint: String? = null
+    val statusHint: String? = null,
+    val isAccessibilityEnabled: Boolean = false
 )
+
+sealed interface UltronUiEvent {
+    data object RequestVoicePermissionAndListen : UltronUiEvent
+    data object FocusTextInput : UltronUiEvent
+}
 
 class UltronViewModel(application: Application) : AndroidViewModel(application) {
 
     private val settingsRepository = SettingsRepository(application)
     private val geminiClient = GeminiClient()
+    private val mainHandler = Handler(Looper.getMainLooper())
+
+    private val phoneActionExecutor = PhoneActionExecutor(
+        context = application,
+        onSetAutoVoice = { enabled ->
+            mainHandler.post { setAutoVoiceEnabled(enabled) }
+        },
+        onOpenUltronSettings = {
+            mainHandler.post { openSettings() }
+        }
+    )
 
     private val _uiState = MutableStateFlow(
         UltronUiState(
             isMuted = settingsRepository.isMuted(),
+            isAutoVoiceEnabled = settingsRepository.isAutoVoiceEnabled(),
             hasApiKey = settingsRepository.getApiKey().isNotEmpty(),
             apiKeyInput = settingsRepository.getApiKey(),
             primaryModelInput = settingsRepository.getPrimaryModel(),
-            activeModel = settingsRepository.getPrimaryModel()
+            activeModel = settingsRepository.getPrimaryModel(),
+            isAccessibilityEnabled = UltronAccessibilityService.isServiceEnabled(application)
         )
     )
     val uiState: StateFlow<UltronUiState> = _uiState.asStateFlow()
+
+    private val _uiEvents = MutableSharedFlow<UltronUiEvent>(extraBufferCapacity = 8)
+    val uiEvents: SharedFlow<UltronUiEvent> = _uiEvents.asSharedFlow()
+
+    private var autoListenJob: Job? = null
+    private var isAppInForeground: Boolean = true
 
     private val voiceManager: VoiceManager = VoiceManager(
         context = application,
@@ -61,6 +99,9 @@ class UltronViewModel(application: Application) : AndroidViewModel(application) 
                 }
                 current.copy(assistantState = nextState)
             }
+        },
+        onSpeechCompleted = { isGreeting ->
+            scheduleAutoListenIfEligible(isGreeting)
         },
         onListeningChanged = { listening ->
             _uiState.update { current ->
@@ -82,8 +123,26 @@ class UltronViewModel(application: Application) : AndroidViewModel(application) 
             _uiState.update { it.copy(partialSpeechText = "", statusHint = null) }
             sendMessage(spokenText)
         },
-        onVoiceError = { errorMsg ->
-            _uiState.update { it.copy(statusHint = errorMsg, partialSpeechText = "") }
+        onVoiceError = { errorMsg, shouldPauseAutoVoice ->
+            autoListenJob?.cancel()
+            if (shouldPauseAutoVoice) {
+                settingsRepository.setAutoVoiceEnabled(false)
+                _uiState.update {
+                    it.copy(
+                        isAutoVoiceEnabled = false,
+                        statusHint = errorMsg,
+                        partialSpeechText = ""
+                    )
+                }
+                _uiEvents.tryEmit(UltronUiEvent.FocusTextInput)
+            } else {
+                _uiState.update {
+                    it.copy(
+                        statusHint = errorMsg,
+                        partialSpeechText = ""
+                    )
+                }
+            }
         },
         onRmsChanged = { rms ->
             _uiState.update { it.copy(voiceRms = rms) }
@@ -92,6 +151,44 @@ class UltronViewModel(application: Application) : AndroidViewModel(application) 
 
     init {
         voiceManager.setMuted(_uiState.value.isMuted)
+    }
+
+    private fun hasAudioPermission(): Boolean {
+        return ContextCompat.checkSelfPermission(
+            getApplication(),
+            Manifest.permission.RECORD_AUDIO
+        ) == PackageManager.PERMISSION_GRANTED
+    }
+
+    private fun scheduleAutoListenIfEligible(isGreeting: Boolean) {
+        val state = _uiState.value
+        if (!state.isAutoVoiceEnabled ||
+            state.isMuted ||
+            !isAppInForeground ||
+            state.showSettings ||
+            !hasAudioPermission() ||
+            !voiceManager.isRecognitionAvailable()
+        ) {
+            return
+        }
+        if (isGreeting && !state.hasApiKey) {
+            return
+        }
+
+        autoListenJob?.cancel()
+        autoListenJob = viewModelScope.launch {
+            delay(AUTO_LISTEN_DELAY_MS)
+            val latest = _uiState.value
+            if (latest.isAutoVoiceEnabled &&
+                !latest.isMuted &&
+                isAppInForeground &&
+                !latest.showSettings &&
+                latest.assistantState == AssistantState.IDLE &&
+                hasAudioPermission()
+            ) {
+                voiceManager.startListening()
+            }
+        }
     }
 
     fun onInputTextChange(text: String) {
@@ -110,6 +207,7 @@ class UltronViewModel(application: Application) : AndroidViewModel(application) 
         if (userText.isEmpty()) return
         if (_uiState.value.assistantState == AssistantState.PROCESSING) return
 
+        autoListenJob?.cancel()
         voiceManager.stopSpeaking()
 
         val userMessage = ChatMessage(
@@ -135,8 +233,13 @@ class UltronViewModel(application: Application) : AndroidViewModel(application) 
                 apiKey = apiKey,
                 primaryModel = primaryModel,
                 history = priorHistory,
-                userMessage = userText
+                userMessage = userText,
+                onExecuteTool = { toolName, arguments ->
+                    phoneActionExecutor.executeTool(toolName, arguments)
+                }
             )
+
+            val accessibilityEnabled = UltronAccessibilityService.isServiceEnabled(getApplication())
 
             result.fold(
                 onSuccess = { response ->
@@ -150,10 +253,11 @@ class UltronViewModel(application: Application) : AndroidViewModel(application) 
                         it.copy(
                             messages = it.messages + assistantMessage,
                             assistantState = AssistantState.IDLE,
-                            activeModel = response.modelUsed
+                            activeModel = response.modelUsed,
+                            isAccessibilityEnabled = accessibilityEnabled
                         )
                     }
-                    voiceManager.speak(response.reply)
+                    voiceManager.speak(response.reply, isGreeting = false)
                 },
                 onFailure = { error ->
                     val errorText = error.message ?: "Request failed, Boss."
@@ -166,7 +270,8 @@ class UltronViewModel(application: Application) : AndroidViewModel(application) 
                         it.copy(
                             messages = it.messages + errorMessage,
                             assistantState = AssistantState.IDLE,
-                            statusHint = errorText
+                            statusHint = errorText,
+                            isAccessibilityEnabled = accessibilityEnabled
                         )
                     }
                 }
@@ -174,24 +279,101 @@ class UltronViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
+    fun onGlobeOrTalkTapped() {
+        when (_uiState.value.assistantState) {
+            AssistantState.LISTENING -> stopVoiceListening()
+            AssistantState.PROCESSING -> {
+                _uiState.update { it.copy(statusHint = "Processing your previous command, Boss.") }
+            }
+            AssistantState.IDLE,
+            AssistantState.SPEAKING -> {
+                autoListenJob?.cancel()
+                voiceManager.stopSpeaking()
+                _uiEvents.tryEmit(UltronUiEvent.RequestVoicePermissionAndListen)
+            }
+        }
+    }
+
+    fun onStepClicked(stepNumber: Int) {
+        when (stepNumber) {
+            1 -> {
+                _uiState.update {
+                    it.copy(statusHint = "Step 1 ready, Boss. Open Settings to link your Gemini Brain.")
+                }
+            }
+            2 -> openSettings()
+            3 -> focusTextInput("Type a command below, Boss.")
+            4 -> {
+                openSettings()
+                if (settingsRepository.getApiKey().isNotEmpty()) {
+                    testApiConnection()
+                }
+            }
+            5 -> onGlobeOrTalkTapped()
+        }
+    }
+
+    fun onFeatureClicked(featureKey: String) {
+        when (featureKey) {
+            "voice" -> onGlobeOrTalkTapped()
+            "smart" -> focusTextInput("Ask Ultron anything below, Boss.")
+            "control" -> openSettings()
+        }
+    }
+
+    fun focusTextInput(hint: String? = null) {
+        if (!hint.isNullOrBlank()) {
+            _uiState.update { it.copy(statusHint = hint) }
+        }
+        _uiEvents.tryEmit(UltronUiEvent.FocusTextInput)
+    }
+
     fun startVoiceListening() {
+        autoListenJob?.cancel()
         _uiState.update { it.copy(statusHint = null) }
         voiceManager.startListening()
     }
 
     fun stopVoiceListening() {
+        autoListenJob?.cancel()
         voiceManager.stopListening()
     }
 
     fun onAudioPermissionDenied() {
+        autoListenJob?.cancel()
+        settingsRepository.setAutoVoiceEnabled(false)
         _uiState.update {
             it.copy(
-                statusHint = "Microphone permission denied. Text input fallback is ready, Boss."
+                isAutoVoiceEnabled = false,
+                statusHint = "Microphone permission denied. Auto Voice paused; text input is ready, Boss."
+            )
+        }
+        _uiEvents.tryEmit(UltronUiEvent.FocusTextInput)
+    }
+
+    fun toggleAutoVoice() {
+        setAutoVoiceEnabled(!_uiState.value.isAutoVoiceEnabled)
+    }
+
+    fun setAutoVoiceEnabled(enabled: Boolean) {
+        settingsRepository.setAutoVoiceEnabled(enabled)
+        if (!enabled) {
+            autoListenJob?.cancel()
+        }
+        _uiState.update {
+            it.copy(
+                isAutoVoiceEnabled = enabled,
+                statusHint = if (enabled) {
+                    "Auto Voice ON — Ultron will listen after replying."
+                } else {
+                    "Auto Voice OFF — tap globe or mic to talk."
+                }
             )
         }
     }
 
     fun toggleMuteOrStopSpeaking() {
+        autoListenJob?.cancel()
         if (_uiState.value.assistantState == AssistantState.SPEAKING) {
             voiceManager.stopSpeaking()
             return
@@ -208,6 +390,7 @@ class UltronViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun clearConversation() {
+        autoListenJob?.cancel()
         voiceManager.stopSpeaking()
         _uiState.update {
             it.copy(
@@ -218,13 +401,26 @@ class UltronViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun openSettings() {
+        autoListenJob?.cancel()
+        voiceManager.stopListening()
+        val accessibilityEnabled = UltronAccessibilityService.isServiceEnabled(getApplication())
         _uiState.update {
             it.copy(
                 showSettings = true,
                 apiKeyInput = settingsRepository.getApiKey(),
                 primaryModelInput = settingsRepository.getPrimaryModel(),
-                testResult = null
+                testResult = null,
+                isAccessibilityEnabled = accessibilityEnabled
             )
+        }
+    }
+
+    fun openAccessibilitySettings() {
+        val opened = UltronAccessibilityService.openAccessibilitySettings(getApplication())
+        if (!opened) {
+            _uiState.update {
+                it.copy(statusHint = "Could not open Android Accessibility Settings on this device.")
+            }
         }
     }
 
@@ -283,8 +479,31 @@ class UltronViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
+    fun onAppPaused() {
+        isAppInForeground = false
+        autoListenJob?.cancel()
+        voiceManager.stopListening()
+    }
+
+    fun onAppResumed() {
+        isAppInForeground = true
+        val accessibilityEnabled = UltronAccessibilityService.isServiceEnabled(getApplication())
+        _uiState.update {
+            if (it.isAccessibilityEnabled == accessibilityEnabled) {
+                it
+            } else {
+                it.copy(isAccessibilityEnabled = accessibilityEnabled)
+            }
+        }
+    }
+
     override fun onCleared() {
         super.onCleared()
+        autoListenJob?.cancel()
         voiceManager.release()
+    }
+
+    companion object {
+        private const val AUTO_LISTEN_DELAY_MS = 400L
     }
 }

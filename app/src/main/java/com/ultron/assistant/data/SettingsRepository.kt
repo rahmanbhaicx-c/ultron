@@ -18,6 +18,8 @@ class SettingsRepository(context: Context) {
 
     fun isMuted(): Boolean = prefs.getBoolean(KEY_MUTED, false)
 
+    fun isAutoVoiceEnabled(): Boolean = prefs.getBoolean(KEY_AUTO_VOICE, true)
+
     fun saveSettings(apiKey: String, primaryModel: String) {
         val normalizedModel = primaryModel.trim().ifEmpty { DEFAULT_PRIMARY_MODEL }
         prefs.edit()
@@ -30,11 +32,16 @@ class SettingsRepository(context: Context) {
         prefs.edit().putBoolean(KEY_MUTED, muted).apply()
     }
 
+    fun setAutoVoiceEnabled(enabled: Boolean) {
+        prefs.edit().putBoolean(KEY_AUTO_VOICE, enabled).apply()
+    }
+
     companion object {
         private const val PREFS_NAME = "ultron_prefs"
         private const val KEY_API_KEY = "gemini_api_key"
         private const val KEY_PRIMARY_MODEL = "primary_model"
         private const val KEY_MUTED = "tts_muted"
+        private const val KEY_AUTO_VOICE = "auto_voice_enabled"
 
         const val DEFAULT_PRIMARY_MODEL = "gemini-2.5-flash"
 

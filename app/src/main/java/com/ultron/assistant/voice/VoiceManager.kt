@@ -16,10 +16,11 @@ import java.util.UUID
 class VoiceManager(
     context: Context,
     private val onSpeakingChanged: (Boolean) -> Unit,
+    private val onSpeechCompleted: (isGreeting: Boolean) -> Unit,
     private val onListeningChanged: (Boolean) -> Unit,
     private val onPartialSpeech: (String) -> Unit,
     private val onFinalSpeech: (String) -> Unit,
-    private val onVoiceError: (String) -> Unit,
+    private val onVoiceError: (message: String, shouldPauseAutoVoice: Boolean) -> Unit,
     private val onRmsChanged: (Float) -> Unit
 ) {
 
@@ -33,6 +34,8 @@ class VoiceManager(
 
     private var speechRecognizer: SpeechRecognizer? = null
     private var isListening = false
+    private var wasManuallyStopped = false
+    private var hasDeliveredSessionOutcome = false
 
     init {
         tts = TextToSpeech(appContext) { status ->
@@ -41,7 +44,7 @@ class VoiceManager(
                 configureTtsListener()
                 if (!isMuted && !hasSpokenGreeting) {
                     hasSpokenGreeting = true
-                    speak(GREETING_LINE)
+                    speak(GREETING_LINE, isGreeting = true)
                 }
             } else {
                 isTtsReady = false
@@ -56,7 +59,11 @@ class VoiceManager(
             }
 
             override fun onDone(utteranceId: String?) {
-                mainHandler.post { onSpeakingChanged(false) }
+                val isGreeting = utteranceId?.startsWith(PREFIX_GREETING) == true
+                mainHandler.post {
+                    onSpeakingChanged(false)
+                    onSpeechCompleted(isGreeting)
+                }
             }
 
             @Deprecated("Deprecated in Java")
@@ -81,7 +88,7 @@ class VoiceManager(
         }
     }
 
-    fun speak(text: String) {
+    fun speak(text: String, isGreeting: Boolean = false) {
         if (isMuted || !isTtsReady || text.isBlank()) return
         val engine = tts ?: return
 
@@ -103,7 +110,8 @@ class VoiceManager(
             }
         }
 
-        val utteranceId = UUID.randomUUID().toString()
+        val prefix = if (isGreeting) PREFIX_GREETING else PREFIX_REPLY
+        val utteranceId = "$prefix${UUID.randomUUID()}"
         engine.speak(text, TextToSpeech.QUEUE_FLUSH, null, utteranceId)
     }
 
@@ -119,7 +127,10 @@ class VoiceManager(
     fun startListening() {
         runOnMainThread {
             if (!isRecognitionAvailable()) {
-                onVoiceError("Speech recognition unavailable on this device. Use text input below, Boss.")
+                onVoiceError(
+                    "Speech recognition unavailable on this device. Use text input below, Boss.",
+                    true
+                )
                 return@runOnMainThread
             }
 
@@ -141,6 +152,8 @@ class VoiceManager(
                     putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 3)
                 }
 
+                wasManuallyStopped = false
+                hasDeliveredSessionOutcome = false
                 isListening = true
                 onListeningChanged(true)
                 onPartialSpeech("")
@@ -149,7 +162,10 @@ class VoiceManager(
                 isListening = false
                 onListeningChanged(false)
                 onRmsChanged(0f)
-                onVoiceError("Could not start voice recognition: ${e.message ?: "error"}")
+                onVoiceError(
+                    "Could not start voice recognition: ${e.message ?: "error"}",
+                    true
+                )
             }
         }
     }
@@ -157,8 +173,12 @@ class VoiceManager(
     fun stopListening() {
         runOnMainThread {
             if (isListening) {
+                wasManuallyStopped = true
                 isListening = false
-                speechRecognizer?.stopListening()
+                try {
+                    speechRecognizer?.stopListening()
+                } catch (_: Exception) {
+                }
                 onListeningChanged(false)
                 onRmsChanged(0f)
             }
@@ -182,6 +202,7 @@ class VoiceManager(
             override fun onBeginningOfSpeech() = Unit
 
             override fun onRmsChanged(rmsdB: Float) {
+                if (!isListening) return
                 val normalized = ((rmsdB + 2f) / 12f).coerceIn(0f, 1f)
                 onRmsChanged(normalized)
             }
@@ -198,39 +219,42 @@ class VoiceManager(
                 onRmsChanged(0f)
                 onPartialSpeech("")
 
-                val message = when (error) {
-                    SpeechRecognizer.ERROR_AUDIO -> "Audio recording error. Check microphone."
-                    SpeechRecognizer.ERROR_CLIENT -> "Voice client reset. Try again or type below."
-                    SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS ->
-                        "Microphone permission denied. Enable it or type below."
-                    SpeechRecognizer.ERROR_NETWORK,
-                    SpeechRecognizer.ERROR_NETWORK_TIMEOUT ->
-                        "Speech recognition network error. Text input is ready."
-                    SpeechRecognizer.ERROR_NO_MATCH -> "Didn't catch that, Boss. Try again."
-                    SpeechRecognizer.ERROR_RECOGNIZER_BUSY -> "Recognizer busy. Try again in a moment."
-                    SpeechRecognizer.ERROR_SERVER -> "Speech server unavailable. Use text input."
-                    SpeechRecognizer.ERROR_SPEECH_TIMEOUT -> "No speech detected, Boss."
-                    else -> "Voice input error ($error). Use text input below."
+                if (hasDeliveredSessionOutcome) return
+                hasDeliveredSessionOutcome = true
+
+                if (wasManuallyStopped && (
+                        error == SpeechRecognizer.ERROR_NO_MATCH ||
+                            error == SpeechRecognizer.ERROR_CLIENT ||
+                            error == SpeechRecognizer.ERROR_SPEECH_TIMEOUT
+                        )
+                ) {
+                    return
                 }
-                onVoiceError(message)
+
+                val (message, shouldPauseAutoVoice) = classifyRecognitionError(error)
+                onVoiceError(message, shouldPauseAutoVoice)
             }
 
             override fun onResults(results: Bundle?) {
                 isListening = false
                 onListeningChanged(false)
                 onRmsChanged(0f)
+                onPartialSpeech("")
+
+                if (hasDeliveredSessionOutcome) return
+                hasDeliveredSessionOutcome = true
 
                 val matches = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
                 val spokenText = matches?.firstOrNull()?.trim().orEmpty()
-                onPartialSpeech("")
                 if (spokenText.isNotEmpty()) {
                     onFinalSpeech(spokenText)
-                } else {
-                    onVoiceError("No speech recognized, Boss.")
+                } else if (!wasManuallyStopped) {
+                    onVoiceError("No speech recognized, Boss. Tap globe to talk.", false)
                 }
             }
 
             override fun onPartialResults(partialResults: Bundle?) {
+                if (!isListening) return
                 val matches = partialResults?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
                 val partial = matches?.firstOrNull()?.trim().orEmpty()
                 if (partial.isNotEmpty()) {
@@ -263,9 +287,35 @@ class VoiceManager(
 
     companion object {
         const val GREETING_LINE = "Ultron online. Bolo Boss."
+        private const val PREFIX_GREETING = "greeting:"
+        private const val PREFIX_REPLY = "reply:"
 
         internal fun containsDevanagari(text: String): Boolean {
             return text.any { it in '\u0900'..'\u097F' }
+        }
+
+        internal fun classifyRecognitionError(error: Int): Pair<String, Boolean> {
+            return when (error) {
+                SpeechRecognizer.ERROR_AUDIO ->
+                    "Audio recording error. Auto-voice paused; check mic or type below." to true
+                SpeechRecognizer.ERROR_CLIENT ->
+                    "Voice client reset. Tap globe to try again or type below." to false
+                SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS ->
+                    "Microphone permission denied. Auto-voice paused; enable mic or type below." to true
+                SpeechRecognizer.ERROR_NETWORK,
+                SpeechRecognizer.ERROR_NETWORK_TIMEOUT ->
+                    "Speech network error. Auto-voice paused; text input is ready." to true
+                SpeechRecognizer.ERROR_NO_MATCH ->
+                    "Didn't catch that, Boss. Tap globe to talk or type below." to false
+                SpeechRecognizer.ERROR_RECOGNIZER_BUSY ->
+                    "Recognizer busy. Tap globe again in a moment." to false
+                SpeechRecognizer.ERROR_SERVER ->
+                    "Speech server unavailable. Auto-voice paused; use text input below." to true
+                SpeechRecognizer.ERROR_SPEECH_TIMEOUT ->
+                    "No speech detected, Boss. Tap globe to talk." to false
+                else ->
+                    "Voice input error ($error). Use text input below." to true
+            }
         }
     }
 }

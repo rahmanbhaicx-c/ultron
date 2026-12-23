@@ -1,4 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">ULTRON</string>
+    <string name="accessibility_service_label">ULTRON System Control</string>
+    <string name="accessibility_service_description">Allows ULTRON to perform global navigation and device actions (Home, Back, Recents, Notifications, Quick Settings, Lock Screen, Screenshot) when explicitly requested by you.</string>
 </resources>
